@@ -56,9 +56,11 @@
     "immutable": "3.8.4",
     "lodash": "4.18.1",
     "path-to-regexp": "0.1.13",
+    "react": "$react",
+    "react-dom": "$react-dom",
     "renderkid": "2.0.7",
     "tmp": "0.2.7",
-    "webpack": "5.104.1"
+    "webpack": "~5.98.0"
   },
   "repository": {
     "type": "git",
