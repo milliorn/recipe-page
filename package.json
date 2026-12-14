@@ -20,7 +20,7 @@
     "test": "jest --coverage"
   },
   "dependencies": {
-    "dotenv": "8.6.0",
+    "dotenv": "18.0.10",
     "gatsby": "5.16.1",
     "gatsby-adapter-netlify": "^1.4.0",
     "gatsby-plugin-html-attributes": "^1.0.5",
