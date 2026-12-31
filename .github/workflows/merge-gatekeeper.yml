@@ -20,3 +20,5 @@ jobs:
         uses: upsidr/merge-gatekeeper@b4c7f4e9c642b0f8430923df38afdcb6f34a90f4 # v2.1.0
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
+          # This job in automerge.yml waits for merge-gatekeeper, so don't wait for it.
+          ignored: merge-dependabot-pr

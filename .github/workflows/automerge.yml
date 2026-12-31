@@ -8,11 +8,11 @@ on:
     types: [opened, synchronize, reopened]
     branches: ['main']
 
-# One run per PR at a time. We let the current run finish so an in-progress
-# squash merge isn't interrupted mid-flight.
+# One run per PR at a time. A new push cancels the older run, which could no longer
+# merge anyway because it is tied to the commit it checked.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 # Minimum permissions needed by GITHUB_TOKEN:
 # - pull-requests: approve, comment on and close PRs
@@ -27,6 +27,8 @@ jobs:
     timeout-minutes: 5
     # Skip entirely if this PR wasn't opened by Dependabot.
     if: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
+    outputs:
+      action: ${{ steps.decision.outputs.action }}
     env:
       PR_URL: ${{ github.event.pull_request.html_url }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -57,23 +59,10 @@ jobs:
           fi
           untrusted=$(awk -F'\t' '$2 != "dependabot[bot]" || $3 != "web-flow" || $4 != "true" { print $1 }' <<< "$commits")
           if [ -n "$untrusted" ]; then
-            echo "::warning::Not auto-merging, commits not made by Dependabot:" $untrusted
+            echo "::warning::Not auto-merging, commits not made by Dependabot: ${untrusted//$'\n'/ }"
             exit 0
           fi
           echo "trusted=true" >> "$GITHUB_OUTPUT"
-
-      # An earlier run may already have turned auto-merge on, so turn it off, even if
-      # the check above errored. If this step fails too, the failed job blocks the
-      # merge through the required merge-gatekeeper check.
-      - name: Not verified — leave for manual review
-        if: ${{ !cancelled() && steps.commits.outputs.trusted != 'true' }}
-        env:
-          MERGE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-        run: |
-          enabled=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')
-          if [ "$enabled" = "true" ]; then
-            GH_TOKEN="$MERGE_TOKEN" gh pr merge "$PR_URL" --disable-auto
-          fi
 
       - name: Dependabot metadata
         id: metadata
@@ -98,24 +87,13 @@ jobs:
             echo "action=deny" >> "$GITHUB_OUTPUT"
           fi
 
-      # --auto waits for required checks (e.g. merge-gatekeeper) before merging.
-      # It runs as RELEASE_PLEASE_TOKEN, not GITHUB_TOKEN: pushes made with
-      # GITHUB_TOKEN never start workflows, so release-please.yml would not run.
-      # Approve first so auto-merge is never left enabled on an unapproved PR.
-      # --match-head-commit refuses if a commit was pushed after the check above.
-      - name: Allow — approve and merge
+      - name: Allow — approve
         if: steps.decision.outputs.action == 'allow'
         env:
-          MERGE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
           ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
         run: |
-          if [ -z "$MERGE_TOKEN" ]; then
-            echo "::error::RELEASE_PLEASE_TOKEN is empty; refusing to merge with GITHUB_TOKEN (release-please.yml would not run)."
-            exit 1
-          fi
           gh pr review "$PR_URL" --approve -b "Auto-approved: **${UPDATE_TYPE}** ${ECOSYSTEM} update."
-          GH_TOKEN="$MERGE_TOKEN" gh pr merge "$PR_URL" --squash --auto --match-head-commit "$HEAD_SHA"
 
       - name: Deny — unexpected update
         if: steps.decision.outputs.action == 'deny'
@@ -124,3 +102,52 @@ jobs:
           ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
         run: |
           gh pr close "$PR_URL" --comment "Auto-closed: ecosystem \`${ECOSYSTEM}\` / update-type \`${UPDATE_TYPE}\` did not match any allow-list rule. Check dependabot.yml if this is unexpected."
+
+  # Merges once merge-gatekeeper passes. GitHub's own auto-merge isn't used because it
+  # stays on for commits pushed later, so an unchecked one could merge before this
+  # workflow reacts. --match-head-commit makes GitHub refuse any other commit.
+  # merge-gatekeeper.yml ignores this job, otherwise each would wait for the other.
+  merge-dependabot-pr:
+    needs: review-dependabot-pr
+    if: needs.review-dependabot-pr.outputs.action == 'allow'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      checks: read
+    env:
+      PR_URL: ${{ github.event.pull_request.html_url }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Wait for merge-gatekeeper
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # app_id 15368 is GitHub Actions.
+          url="repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=merge-gatekeeper&app_id=15368"
+          for _ in {1..72}; do
+            result=$(gh api "$url" --jq '.check_runs[0].conclusion // "pending"') || result=pending
+            case "$result" in
+              success) exit 0 ;;
+              pending) sleep 10 ;;
+              *) echo "::error::merge-gatekeeper finished with: $result"; exit 1 ;;
+            esac
+          done
+          echo "::error::merge-gatekeeper did not finish in time."
+          exit 1
+
+      # Uses RELEASE_PLEASE_TOKEN, not GITHUB_TOKEN: pushes made with GITHUB_TOKEN
+      # never start workflows, so release-please.yml would not run. Retries because
+      # GitHub can take a few seconds to see that the PR is mergeable.
+      - name: Merge the checked commit
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::RELEASE_PLEASE_TOKEN is empty, so this PR can't be merged automatically."
+            exit 1
+          fi
+          for _ in {1..5}; do
+            gh pr merge "$PR_URL" --squash --match-head-commit "$HEAD_SHA" && exit 0
+            sleep 10
+          done
+          exit 1
