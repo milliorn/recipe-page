@@ -35,14 +35,22 @@ jobs:
       # The author check above only says who opened the PR. Anyone with write
       # access can push to its branch, so check every commit too. Genuine ones are
       # authored by Dependabot, committed by GitHub (web-flow) and signed by GitHub.
-      # The author name alone can be faked with git config.
+      # The author name alone can be faked with git config. The sender must be
+      # Dependabot as well, because squash-merging another Dependabot PR into this
+      # branch may produce a commit that looks just as genuine.
       - name: Verify commits
         id: commits
         env:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SENDER: ${{ github.event.sender.login }}
         run: |
+          if [ "$SENDER" != "dependabot[bot]" ]; then
+            echo "trusted=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Not auto-merging, this update came from $SENDER."
+            exit 0
+          fi
           commits=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" \
             --jq '.[] | [.sha, (.author.login // "none"), (.committer.login // "none"), .commit.verification.verified] | @tsv')
           if ! grep -q "^$HEAD_SHA" <<< "$commits"; then
@@ -57,9 +65,10 @@ jobs:
             echo "::warning::Not auto-merging, commits not made by Dependabot:" $untrusted
           fi
 
-      # An earlier run may already have turned auto-merge on.
-      - name: Untrusted commits — leave for manual review
-        if: steps.commits.outputs.trusted == 'false'
+      # An earlier run may already have turned auto-merge on. This also runs when the
+      # check above fails, so an API error never leaves auto-merge enabled.
+      - name: Not verified — leave for manual review
+        if: ${{ !cancelled() && steps.commits.outputs.trusted != 'true' }}
         env:
           MERGE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
         run: |
