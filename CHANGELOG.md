@@ -12,6 +12,13 @@ Grouped by activity rather than by individual commit, since most commit messages
 - **Jan-Feb 2024** - Larger refactor pass: SiteSeo/RandomQuote components, GraphQL query simplification, Netlify adapter added, styling/typography overhaul, license updated to MIT.
 - **Apr-Dec 2025** - Periodic maintenance: LCP/CLS performance fixes, two seasonal update passes, lockfile updates, automerge/Dependabot config tweaks.
 
+## [0.2.2](https://github.com/milliorn/recipe-page/compare/v0.2.1...v0.2.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **deps:** patch ws denial of service vulnerabilities ([#651](https://github.com/milliorn/recipe-page/issues/651)) ([3f3d3d9](https://github.com/milliorn/recipe-page/commit/3f3d3d9740dd701745961f5b932a9acbf773b513))
+
 ## [0.2.1](https://github.com/milliorn/recipe-page/compare/v0.2.0...v0.2.1) (2026-12-31)
 
 
