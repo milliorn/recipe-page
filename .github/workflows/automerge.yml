@@ -32,14 +32,52 @@ jobs:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
     steps:
+      # The author check above only says who opened the PR. Anyone with write
+      # access can push to its branch, so check every commit too. Genuine ones are
+      # authored by Dependabot, committed by GitHub (web-flow) and signed by GitHub.
+      # The author name alone can be faked with git config.
+      - name: Verify commits
+        id: commits
+        env:
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          commits=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" \
+            --jq '.[] | [.sha, (.author.login // "none"), (.committer.login // "none"), .commit.verification.verified] | @tsv')
+          if ! grep -q "^$HEAD_SHA" <<< "$commits"; then
+            echo "::error::Head commit $HEAD_SHA is not in the PR's commit list."
+            exit 1
+          fi
+          untrusted=$(awk -F'\t' '$2 != "dependabot[bot]" || $3 != "web-flow" || $4 != "true" { print $1 }' <<< "$commits")
+          if [ -z "$untrusted" ]; then
+            echo "trusted=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "trusted=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Not auto-merging, commits not made by Dependabot:" $untrusted
+          fi
+
+      # An earlier run may already have turned auto-merge on.
+      - name: Untrusted commits — leave for manual review
+        if: steps.commits.outputs.trusted == 'false'
+        env:
+          MERGE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          enabled=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest != null')
+          if [ "$enabled" = "true" ]; then
+            GH_TOKEN="$MERGE_TOKEN" gh pr merge "$PR_URL" --disable-auto
+          fi
+
       - name: Dependabot metadata
         id: metadata
+        if: steps.commits.outputs.trusted == 'true'
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
       # Decide once: allow github_actions (any semver) or npm patch/minor updates;
       # deny everything else (e.g. npm major, which dependabot.yml also blocks upstream).
       - name: Decide
         id: decision
+        if: steps.commits.outputs.trusted == 'true'
         # Every step reads metadata via env, not inline ${{ }}, so it is never run as shell code.
         env:
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
@@ -57,10 +95,12 @@ jobs:
       # It runs as RELEASE_PLEASE_TOKEN, not GITHUB_TOKEN: pushes made with
       # GITHUB_TOKEN never start workflows, so release-please.yml would not run.
       # Approve first so auto-merge is never left enabled on an unapproved PR.
+      # --match-head-commit refuses if a commit was pushed after the check above.
       - name: Allow — approve and merge
         if: steps.decision.outputs.action == 'allow'
         env:
           MERGE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
           ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
         run: |
@@ -69,7 +109,7 @@ jobs:
             exit 1
           fi
           gh pr review "$PR_URL" --approve -b "Auto-approved: **${UPDATE_TYPE}** ${ECOSYSTEM} update."
-          GH_TOKEN="$MERGE_TOKEN" gh pr merge "$PR_URL" --squash --auto
+          GH_TOKEN="$MERGE_TOKEN" gh pr merge "$PR_URL" --squash --auto --match-head-commit "$HEAD_SHA"
 
       - name: Deny — unexpected update
         if: steps.decision.outputs.action == 'deny'
