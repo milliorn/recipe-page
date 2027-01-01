@@ -27,7 +27,7 @@
     "gatsby-plugin-image": "3.16.0",
     "gatsby-plugin-manifest": "5.16.0",
     "gatsby-plugin-sharp": "5.16.0",
-    "gatsby-plugin-styled-components": "6.16.0",
+    "gatsby-plugin-styled-components": "6.16.1",
     "gatsby-plugin-webfonts": "2.3.2",
     "gatsby-source-contentful": "8.17.0",
     "gatsby-source-filesystem": "5.16.0",
